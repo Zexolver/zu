@@ -68,7 +68,23 @@ for the exact cross-compilation steps for both architectures).
 | Termux | pkg, apt, dpkg (local `.deb` files) |
 | FreeBSD/DragonFly, NetBSD, OpenBSD | pkg, pkgin, pkg_add |
 
-Only backends that apply to the platform *and* are on `PATH` are ever used or written to the config.
+Only backends that apply to the platform *and* are installed are ever used or written to the config.
+
+### Detection
+
+* **OS**: from the build target, plus Termux (env vars, or its `/data/data/com.termux` prefix when
+  `su`/cron dropped them).
+* **Distro family**: os-release `ID` then `ID_LIKE`. A derivative that only sets its own `ID` still
+  gets its family from the base distro's marker file (`/etc/debian_version`, `/etc/arch-release`,
+  `/etc/fedora-release`, ...). A distro zu can't place at all allows every Linux backend, so it
+  still works if the binaries are there. `zu doctor` shows the family, where it came from, and warns
+  when the platform's own manager is missing.
+* **Backends**: `PATH`, then the standard system dirs (`sudo`'s `secure_path` and cron often drop
+  `/usr/local` or `sbin`), then each backend's usual install spot (`~/.nix-profile/bin`,
+  `/home/linuxbrew/.linuxbrew/bin`, `/opt/homebrew/bin`, `/opt/local/bin`, `~/scoop/shims`, ...).
+* **Pacstall packages**: pacstall builds debs, so dpkg alone can't tell them from apt's. zu checks
+  pacstall's own records (`/var/lib/pacstall/metadata`), and `zu remove`/`purge` hands those
+  packages to pacstall instead of `apt-get`, which would leave pacstall's records stale.
 
 ### `zu update`
 

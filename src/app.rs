@@ -17,7 +17,7 @@ use crate::{
         UiStyle,
     },
     plan::{self, Ctx, Detected},
-    platform::{self, Platform, which},
+    platform::{self, Platform},
 };
 
 pub struct App {
@@ -164,6 +164,8 @@ impl App {
         let (argv, takes_pkg) = match probe {
             Probe::Exit(a) | Probe::Marker(a, _) => (a, true),
             Probe::Listing(a) => (a, false),
+            // A name with a path separator can't be a record; don't let it escape the dir.
+            Probe::Record(dir) => return Some(!pkg.contains(['/', '\\']) && Path::new(dir).join(pkg).exists()),
         };
         let mut cmd = plan::expand(argv, d, false, false);
         if takes_pkg {
@@ -180,6 +182,7 @@ impl App {
             Probe::Exit(_) => Some(out.status.success()),
             Probe::Marker(_, m) => Some(out.status.success() && stdout.contains(m)),
             Probe::Listing(_) => out.status.success().then(|| mentions(&stdout, pkg)),
+            Probe::Record(_) => unreachable!("answered above"),
         }
     }
 
@@ -248,6 +251,7 @@ impl App {
                     Some(false) => {}
                 }
             }
+            defer_to_owners(&mut known);
             known.extend(unknown);
             if known.is_empty() {
                 let why = if skipped.is_empty() { String::new() } else { format!(" (skipped: {})", skipped.join("; ")) };
@@ -423,8 +427,16 @@ impl App {
         }
     }
 
+    /// `linux, debian family` / `macos`.
+    fn platform_kind(&self) -> String {
+        match self.platform.family() {
+            Some(f) => format!("{}, {f} family", self.platform.os.name()),
+            None => self.platform.os.name().to_string(),
+        }
+    }
+
     pub fn backends(&self) {
-        println!("{} ({}), running as {}", self.platform.pretty, self.platform.os.name(), self.who());
+        println!("{} ({}), running as {}", self.platform.pretty, self.platform_kind(), self.who());
         if self.backends.is_empty() {
             println!("no package managers detected");
         }
@@ -451,9 +463,15 @@ impl App {
             }
         };
         println!("zu {}", env!("CARGO_PKG_VERSION"));
-        println!("platform   {} [{}]", self.platform.pretty, self.platform.os.name());
+        println!("platform   {} [{}]", self.platform.pretty, self.platform_kind());
         if !self.platform.families.is_empty() {
-            println!("families   {}", self.platform.families.join(" "));
+            let how = match self.platform.inferred_from {
+                Some(file) => format!("  ({} inferred from /{file})", self.platform.families.last().unwrap()),
+                None => String::new(),
+            };
+            println!("families   {}{how}", self.platform.families.join(" "));
+        } else if self.platform.os == platform::Os::Linux {
+            println!("families   unknown (no os-release or marker file); every Linux backend is allowed");
         }
         println!("running as {}", self.who());
         println!("config     {}", file(CONFIG_FILE));
@@ -465,6 +483,13 @@ impl App {
         self.backends();
 
         let applicable = backends::applicable(&self.platform);
+        // A recognised platform should have its own manager; say so when it doesn't.
+        let natives: Vec<_> = applicable.iter().filter(|b| b.kind == backends::Kind::Native).collect();
+        let known_platform = self.platform.os != platform::Os::Linux || self.platform.family().is_some();
+        if known_platform && !natives.is_empty() && !natives.iter().any(|b| b.locate().is_some()) {
+            let ids: Vec<_> = natives.iter().map(|b| b.id).collect();
+            println!("\nwarning: expected {} here, but it isn't installed (or not where zu looks)", ids.join(" or "));
+        }
         let missing: Vec<_> = applicable
             .iter()
             .filter(|b| !self.backends.iter().any(|d| std::ptr::eq(d.backend, **b)))
@@ -474,7 +499,7 @@ impl App {
             for b in missing {
                 let why = if self.sources.disabled.iter().any(|d| d == b.id) {
                     "disabled in config".to_string()
-                } else if which(b.bin).is_none() {
+                } else if b.locate().is_none() {
                     format!("not installed{}", if b.hint.is_empty() { String::new() } else { format!(" ({})", b.hint) })
                 } else {
                     "filtered by --backend/--skip".to_string()
@@ -552,7 +577,19 @@ fn escalator(mode: Escalate) -> Option<String> {
         Escalate::Doas => &["doas"],
         Escalate::Never => &[],
     };
-    candidates.iter().find(|c| which(c).is_some()).map(|c| c.to_string())
+    // By name when it's on PATH (keeps `+ sudo ...` readable), by full path when it isn't.
+    candidates.iter().find_map(|c| match platform::which(c) {
+        Some(_) => Some(c.to_string()),
+        None => platform::locate(c, &[]).map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
+/// Drop backends that defer to another backend also claiming the package: pacstall's packages
+/// are debs, so dpkg (apt's probe) sees them too, but removing them with apt-get would leave
+/// pacstall's own records behind.
+fn defer_to_owners(known: &mut Vec<&Detected>) {
+    let ids: Vec<&str> = known.iter().map(|d| d.backend.id).collect();
+    known.retain(|d| !d.backend.defers_to.iter().any(|o| ids.contains(o)));
 }
 
 fn run_argv(argv: &[String], dry_run: bool) -> bool {
@@ -591,6 +628,22 @@ fn mentions(text: &str, pkg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apt_leaves_pacstall_packages_to_pacstall() {
+        let det = |id: &str| {
+            let backend = backends::ALL.iter().find(|b| b.id == id && b.os.contains(&platform::Os::Linux)).unwrap();
+            Detected { backend, path: PathBuf::from(backend.bin) }
+        };
+        let (apt, pacstall, flatpak) = (det("apt"), det("pacstall"), det("flatpak"));
+        let ids = |v: &[&Detected]| v.iter().map(|d| d.backend.id).collect::<Vec<_>>();
+        let mut both = vec![&apt, &pacstall];
+        defer_to_owners(&mut both);
+        assert_eq!(ids(&both), ["pacstall"]);
+        let mut apt_only = vec![&apt, &flatpak];
+        defer_to_owners(&mut apt_only);
+        assert_eq!(ids(&apt_only), ["apt", "flatpak"]);
+    }
 
     #[test]
     fn whole_word_matching() {

@@ -63,6 +63,8 @@ pub enum Probe {
     Marker(&'static [&'static str], &'static str),
     /// `argv` (no package); installed iff stdout mentions the package name as a whole word.
     Listing(&'static [&'static str]),
+    /// Installed iff `dir/pkg` exists: a backend's own record of what it installed.
+    Record(&'static str),
 }
 
 pub type Cmd = Option<&'static [&'static str]>;
@@ -101,8 +103,12 @@ impl ListFormat {
 pub struct Backend {
     pub id: &'static str,
     pub name: &'static str,
-    /// Executable whose presence on `PATH` means the backend is installed.
+    /// Executable whose presence means the backend is installed: looked up on `PATH`, then the
+    /// standard system directories, then `dirs`.
     pub bin: &'static str,
+    /// Well-known install locations that are often missing from `PATH` (under `sudo`, cron, a
+    /// non-login shell). `~/` and `$VAR/` are expanded; unset variables are skipped.
+    pub dirs: &'static [&'static str],
     pub kind: Kind,
     pub os: &'static [Os],
     /// Linux only: os-release `ID`/`ID_LIKE` values. Empty means any.
@@ -128,6 +134,9 @@ pub struct Backend {
     pub upgrade: Cmd,
     pub list: Cmd,
     pub probe: Option<Probe>,
+    /// Backends that build on this one's database (pacstall installs through dpkg). When one of
+    /// them reports a package as its own, `remove`/`purge` leaves it to that backend.
+    pub defers_to: &'static [&'static str],
     /// Why `zu update` can't give this backend a separate refresh step, shown in place of one.
     /// Required (checked by a test) whenever `refresh` is `None`.
     pub refresh_note: &'static str,
@@ -150,12 +159,18 @@ impl Backend {
             Op::List => self.list,
         }
     }
+
+    /// Where this backend's executable is, if it's installed.
+    pub fn locate(&self) -> Option<std::path::PathBuf> {
+        crate::platform::locate(self.bin, self.dirs)
+    }
 }
 
 const BASE: Backend = Backend {
     id: "",
     name: "",
     bin: "",
+    dirs: &[],
     kind: Kind::Native,
     os: &[],
     distros: &[],
@@ -176,10 +191,13 @@ const BASE: Backend = Backend {
     upgrade: None,
     list: None,
     probe: None,
+    defers_to: &[],
     refresh_note: "",
     pending: None,
     hint: "",
 };
+
+const TERMUX_BIN: &str = "/data/data/com.termux/files/usr/bin";
 
 const DPKG_INSTALLED: Probe = Probe::Marker(&["dpkg-query", "-W", "-f=${Status}"], "install ok installed");
 
@@ -187,6 +205,7 @@ const BREW: Backend = Backend {
     id: "brew",
     name: "Homebrew",
     bin: "brew",
+    dirs: &["/home/linuxbrew/.linuxbrew/bin", "~/.linuxbrew/bin", "/opt/homebrew/bin"],
     kind: Kind::Universal,
     os: &[Os::Linux],
     privilege: Priv::User,
@@ -223,6 +242,7 @@ pub static ALL: &[Backend] = &[
         upgrade: Some(&["apt-get", "upgrade", "{yes}"]),
         list: Some(&["dpkg-query", "-W"]),
         probe: Some(DPKG_INSTALLED),
+        defers_to: &["pacstall"],
         pending: Some(Pending { cmd: &["apt", "list", "--upgradable"], format: ListFormat::AptSlash }),
         ..BASE
     },
@@ -364,7 +384,9 @@ pub static ALL: &[Backend] = &[
         info: Some(&["pacstall", "-Si"]),
         upgrade: Some(&["pacstall", "{yes}", "-Up"]),
         list: Some(&["pacstall", "-L"]),
-        probe: Some(DPKG_INSTALLED),
+        // Its packages are debs too, so dpkg can't tell them from apt's; pacstall's own
+        // metadata can.
+        probe: Some(Probe::Record("/var/lib/pacstall/metadata")),
         hint: "https://pacstall.dev",
         ..BASE
     },
@@ -440,6 +462,7 @@ pub static ALL: &[Backend] = &[
         id: "snap",
         name: "Snap",
         bin: "snap",
+        dirs: &["/snap/bin"],
         kind: Kind::Universal,
         os: &[Os::Linux],
         refresh_note: "'snap refresh' checks and updates in one step; there's no separate check",
@@ -458,6 +481,13 @@ pub static ALL: &[Backend] = &[
         id: "nix",
         name: "Nix",
         bin: "nix",
+        dirs: &[
+            "~/.nix-profile/bin",
+            "$XDG_STATE_HOME/nix/profile/bin",
+            "~/.local/state/nix/profile/bin",
+            "/nix/var/nix/profiles/default/bin",
+            "/run/current-system/sw/bin",
+        ],
         kind: Kind::Universal,
         os: &[Os::Linux, Os::Darwin],
         privilege: Priv::User,
@@ -483,6 +513,7 @@ pub static ALL: &[Backend] = &[
         id: "port",
         name: "MacPorts",
         bin: "port",
+        dirs: &["/opt/local/bin"],
         kind: Kind::Community,
         os: &[Os::Darwin],
         yes: &["-N"],
@@ -503,6 +534,7 @@ pub static ALL: &[Backend] = &[
         id: "winget",
         name: "winget",
         bin: "winget",
+        dirs: &["$LOCALAPPDATA/Microsoft/WindowsApps"],
         os: &[Os::Windows],
         privilege: Priv::User,
         yes: &["--accept-package-agreements", "--accept-source-agreements"],
@@ -522,6 +554,7 @@ pub static ALL: &[Backend] = &[
         id: "scoop",
         name: "Scoop",
         bin: "scoop",
+        dirs: &["$SCOOP/shims", "~/scoop/shims"],
         os: &[Os::Windows],
         privilege: Priv::User,
         refuses_root: true,
@@ -542,6 +575,7 @@ pub static ALL: &[Backend] = &[
         id: "choco",
         name: "Chocolatey",
         bin: "choco",
+        dirs: &["$ChocolateyInstall/bin", "$ProgramData/chocolatey/bin"],
         os: &[Os::Windows],
         yes: &["-y"],
         refresh_note: "checks its remotes while upgrading; there's no separate check",
@@ -560,6 +594,7 @@ pub static ALL: &[Backend] = &[
         id: "pkg",
         name: "Termux pkg",
         bin: "pkg",
+        dirs: &[TERMUX_BIN],
         os: &[Os::Android],
         privilege: Priv::User,
         yes: &["-y"],
@@ -578,6 +613,7 @@ pub static ALL: &[Backend] = &[
         id: "apt",
         name: "APT (Termux)",
         bin: "apt",
+        dirs: &[TERMUX_BIN],
         os: &[Os::Android],
         privilege: Priv::User,
         yes: &["-y"],
@@ -595,6 +631,7 @@ pub static ALL: &[Backend] = &[
         id: "dpkg",
         name: "dpkg",
         bin: "dpkg",
+        dirs: &[TERMUX_BIN],
         os: &[Os::Android],
         privilege: Priv::User,
         local_ext: Some("deb"),
@@ -628,6 +665,7 @@ pub static ALL: &[Backend] = &[
         id: "pkgin",
         name: "pkgin",
         bin: "pkgin",
+        dirs: &["/usr/pkg/bin", "/usr/pkg/sbin"],
         os: &[Os::NetBsd],
         yes: &["-y"],
         refresh_before_upgrade: true,
@@ -674,7 +712,7 @@ mod tests {
         let oses = [Os::Linux, Os::Android, Os::Darwin, Os::Windows, Os::FreeBsd, Os::NetBsd, Os::OpenBsd, Os::DragonFly];
         for os in oses {
             for d in distros {
-                let p = Platform { os, families: vec![d.into()], pretty: String::new() };
+                let p = Platform::test(os, &[d]);
                 let ids: Vec<_> = applicable(&p).iter().map(|b| b.id).collect();
                 let mut dedup = ids.clone();
                 dedup.sort();
@@ -726,8 +764,21 @@ mod tests {
     }
 
     #[test]
+    fn deferrals_point_at_real_backends() {
+        for b in ALL {
+            for id in b.defers_to {
+                assert!(
+                    ALL.iter().any(|o| o.id == *id && o.os.iter().any(|os| b.os.contains(os))),
+                    "{} defers to unknown backend {id}",
+                    b.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn default_orders() {
-        let p = |os, d: &str| Platform { os, families: vec![d.into()], pretty: String::new() };
+        let p = |os, d: &str| Platform::test(os, &[d]);
         let ids = |p: &Platform| applicable(p).iter().map(|b| b.id).collect::<Vec<_>>();
         assert_eq!(ids(&p(Os::Linux, "arch")), ["pacman", "paru", "yay", "flatpak", "snap", "nix", "brew"]);
         assert_eq!(ids(&p(Os::Linux, "debian"))[..2], ["apt", "pacstall"]);

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::{
     backends::{self, Backend, Op, Priv},
     config::Sources,
-    platform::{Platform, which},
+    platform::Platform,
 };
 
 #[derive(Clone)]
@@ -95,7 +95,7 @@ pub fn detect(p: &Platform, src: &Sources) -> Vec<Detected> {
     let mut found: Vec<Detected> = backends::applicable(p)
         .into_iter()
         .filter(|b| !src.disabled.iter().any(|d| d == b.id))
-        .filter_map(|b| which(b.bin).map(|path| Detected { backend: b, path }))
+        .filter_map(|b| b.locate().map(|path| Detected { backend: b, path }))
         .collect();
     // Stable: backends missing from `order` keep their default relative order, after the listed ones.
     found.sort_by_key(|d| src.order.iter().position(|i| i == d.backend.id).unwrap_or(usize::MAX));

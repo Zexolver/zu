@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn generated_files_parse() {
-        let p = Platform { os: Os::Linux, families: vec![], pretty: "Test".into() };
+        let p = Platform { pretty: "Test".into(), ..Platform::test(Os::Linux, &[]) };
         let src: Sources = toml::from_str(&sources_template(&p, &["pacman", "flatpak"])).unwrap();
         assert_eq!(src.order, ["pacman", "flatpak"]);
         let cfg: Config = toml::from_str(CONFIG_TEMPLATE).unwrap();
