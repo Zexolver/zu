@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{CommandFactory, Parser, Subcommand, error::ErrorKind};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand, error::ErrorKind};
 
 use crate::config::Style;
 
@@ -59,22 +59,46 @@ pub enum ConfigCmd {
 
 // ---- apt style: `zu install foo` ----
 
+// `zu --help` must fit on one screen, so the top-level help is a hand-laid template: commands in
+// two columns, no `long_about` (which switches clap to its spread-out long-help layout). Keep
+// every line under 80 columns; `help_fits_one_screen` checks both styles, and
+// `apt_help_lists_every_command` keeps the list in sync with `AptCmd`.
+
+const APT_TEMPLATE: &str = concat!(
+    "{name} {version} - {about}\n\n{usage-heading} {usage}\n\n",
+    "Commands:\n",
+    "  install, i    install packages        update        refresh package indexes\n",
+    "  remove, rm    remove packages         upgrade, up   upgrade everything\n",
+    "  purge         remove + config/data    backends      list detected backends\n",
+    "  search, s     search every backend    doctor        diagnose detection/config\n",
+    "  info, show    package details         config        path | init [--force]\n",
+    "  list, ls      list installed\n\n",
+    "Options:\n{options}\n\n",
+    "-V version. zu <command> -h: details. [cli] style = \"pacman\" for zu -S/-R flags",
+);
+
 #[derive(Parser)]
 #[command(
     name = "zu",
     version,
     about = "Zex's Universal: one front-end for every package manager",
-    long_about = "Zex's Universal: one front-end for every package manager.\n\n\
-        Tries the platform's own package manager first, then falls back through the rest in the \
-        order set in sources.toml. Per-package overrides live in packages.toml. Set `style = \
-        \"pacman\"` under [cli] in config.toml for `zu -S` / `zu -R` style flags."
+    help_template = APT_TEMPLATE,
+    override_usage = "zu [OPTIONS] <COMMAND> [PACKAGES]...",
+    disable_help_flag = true,
+    disable_version_flag = true
 )]
 struct AptCli {
+    // -h/-V still work; they're just left out of the option list to keep it on one screen.
+    #[arg(short, long, action = ArgAction::Help, hide = true, global = true)]
+    help: Option<bool>,
+    #[arg(short = 'V', long, action = ArgAction::Version, hide = true)]
+    version: Option<bool>,
+
     /// Pass each backend's non-interactive flags
     #[arg(short, long, global = true)]
     yes: bool,
 
-    /// Print the commands instead of running them (read-only probes still run)
+    /// Print commands instead of running them
     #[arg(short = 'n', long, global = true)]
     dry_run: bool,
 
@@ -86,15 +110,15 @@ struct AptCli {
     #[arg(long, global = true, value_name = "ID")]
     skip: Vec<String>,
 
-    /// User-only mode: skip backends that need root, use per-user scopes
+    /// User-only: skip backends needing root
     #[arg(long, global = true)]
     user: bool,
 
-    /// Stop at the first backend that fails instead of trying the next
+    /// Stop at the first backend that fails
     #[arg(long, global = true)]
     no_fallback: bool,
 
-    /// Directory holding config.toml, sources.toml and packages.toml
+    /// Config directory
     #[arg(long, global = true, env = "ZU_CONFIG_DIR", value_name = "DIR")]
     config_dir: Option<PathBuf>,
 
@@ -184,57 +208,70 @@ impl From<AptCli> for Parsed {
 
 // ---- pacman style: `zu -S foo` ----
 
+const PAC_TEMPLATE: &str = concat!(
+    "{name} {version} - {about}\n\n{usage-heading} {usage}\n\n",
+    "Operations:\n",
+    "  -S <pkg>      install               -Ss <query>   search\n",
+    "  -R <pkg>      remove                -Si <pkg>     info\n",
+    "  -Rn <pkg>     purge (also -Rns)     -Sy           refresh indexes\n",
+    "  -Q            list installed        -Syu, -Su     upgrade everything\n\n",
+    "Options:\n{options}\n\n",
+    "-V version. -Sy <pkg> refreshes, then installs. [cli] style = \"apt\": zu install",
+);
+
 #[derive(Parser)]
 #[command(
     name = "zu",
     version,
     about = "Zex's Universal (pacman-style flags)",
-    long_about = "Zex's Universal, pacman-style flags.\n\n\
-        zu -S <pkg>      install          zu -Ss <query>   search\n\
-        zu -R <pkg>      remove           zu -Si <pkg>     info\n\
-        zu -Rn <pkg>     purge            zu -Sy           refresh indexes\n\
-        zu -Q            list installed   zu -Syu / -Su    upgrade\n\n\
-        Also: zu backends | doctor | config path | config init",
-    override_usage = "zu <-S|-R|-Q>[modifiers] [packages...]\n       zu <backends|doctor|config path|config init>"
+    help_template = PAC_TEMPLATE,
+    override_usage = "zu <-S|-R|-Q>[modifiers] [PACKAGES]...\n       zu backends | doctor | config path | config init [--force]",
+    disable_help_flag = true,
+    disable_version_flag = true
 )]
 struct PacCli {
+    #[arg(short = 'h', long, action = ArgAction::Help, hide = true)]
+    help: Option<bool>,
+    #[arg(short = 'V', long, action = ArgAction::Version, hide = true)]
+    version: Option<bool>,
+
     /// Sync: install packages (-Ss search, -Si info, -Sy refresh, -Su upgrade)
-    #[arg(short = 'S', long)]
+    #[arg(short = 'S', long, hide = true)]
     sync: bool,
 
     /// Remove packages (-Rn purges configuration and data too)
-    #[arg(short = 'R', long)]
+    #[arg(short = 'R', long, hide = true)]
     remove: bool,
 
     /// Query: list installed packages
-    #[arg(short = 'Q', long)]
+    #[arg(short = 'Q', long, hide = true)]
     query: bool,
 
     /// With -S: search. With -R: accepted for habit (dependencies are handled by each backend)
-    #[arg(short = 's', long)]
+    #[arg(short = 's', long, hide = true)]
     search: bool,
 
     /// With -S: show package details
-    #[arg(short = 'i', long)]
+    #[arg(short = 'i', long, hide = true)]
     info: bool,
 
     /// With -S: refresh package indexes
-    #[arg(short = 'y', long)]
+    #[arg(short = 'y', long, hide = true)]
     refresh: bool,
 
     /// With -S: upgrade installed packages
-    #[arg(short = 'u', long)]
+    #[arg(short = 'u', long, hide = true)]
     sysupgrade: bool,
 
     /// With -R: purge configuration and data too
-    #[arg(short = 'n', long)]
+    #[arg(short = 'n', long, hide = true)]
     nosave: bool,
 
     /// Pass each backend's non-interactive flags
     #[arg(long)]
     noconfirm: bool,
 
-    /// Print the commands instead of running them (read-only probes still run)
+    /// Print commands instead of running them
     #[arg(short = 'p', long)]
     print: bool,
 
@@ -246,20 +283,20 @@ struct PacCli {
     #[arg(long, value_name = "ID")]
     skip: Vec<String>,
 
-    /// User-only mode: skip backends that need root, use per-user scopes
+    /// User-only: skip backends needing root
     #[arg(long)]
     user: bool,
 
-    /// Stop at the first backend that fails instead of trying the next
+    /// Stop at the first backend that fails
     #[arg(long)]
     no_fallback: bool,
 
-    /// Directory holding config.toml, sources.toml and packages.toml
+    /// Config directory
     #[arg(long, env = "ZU_CONFIG_DIR", value_name = "DIR")]
     config_dir: Option<PathBuf>,
 
     /// With `config init`: overwrite existing files
-    #[arg(long)]
+    #[arg(long, hide = true)]
     force: bool,
 
     /// Packages, or (without -S/-R/-Q) one of: backends, doctor, config path, config init
@@ -406,6 +443,41 @@ mod tests {
         assert_eq!(pac(&["-S", "config"]).unwrap(), ["install config"]);
         assert!(pac(&["config"]).is_err());
         assert!(pac(&["vim"]).is_err());
+    }
+
+    fn help(mut cmd: clap::Command) -> String {
+        cmd.render_help().to_string()
+    }
+
+    #[test]
+    fn help_fits_one_screen() {
+        for (style, text) in [("apt", help(AptCli::command())), ("pacman", help(PacCli::command()))] {
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(lines.len() <= 22, "{style} --help is {} lines:\n{text}", lines.len());
+            for l in &lines {
+                assert!(l.chars().count() < 80, "{style} --help line too wide ({}): {l}", l.chars().count());
+            }
+        }
+        // What `zu -h` / `zu --help` actually print is that same compact text.
+        for flag in ["-h", "--help"] {
+            let shown = |r: Result<(), clap::Error>| r.unwrap_err().render().to_string();
+            assert_eq!(shown(AptCli::try_parse_from(["zu", flag]).map(drop)), help(AptCli::command()), "apt {flag}");
+            assert_eq!(shown(PacCli::try_parse_from(["zu", flag]).map(drop)), help(PacCli::command()), "pacman {flag}");
+        }
+        // Subcommands keep their own help.
+        let sub = AptCli::try_parse_from(["zu", "install", "-h"]).map(drop).unwrap_err();
+        assert_eq!(sub.kind(), ErrorKind::DisplayHelp);
+        assert!(sub.render().to_string().contains("Usage: zu install"));
+    }
+
+    #[test]
+    fn apt_help_lists_every_command() {
+        let text = help(AptCli::command());
+        for sub in AptCli::command().get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = sub.get_name();
+            let listed = text.lines().any(|l| l.split([' ', ',']).any(|w| w == name));
+            assert!(listed, "`{name}` is missing from the apt-style help template");
+        }
     }
 
     #[test]
