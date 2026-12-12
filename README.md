@@ -53,6 +53,17 @@ out of the box). It's a conffile, so `dpkg`/`apt` leave your edits alone across 
 per-user `~/.config/zu/sources.toml` (`zu config init`) always overrides it — see
 [Config](#config) below.
 
+For Arch and Arch-based distros (x86_64), each release also has a pacman package with the same
+static binary:
+
+```
+sudo pacman -U ./zu-0.1.1-1-x86_64.pkg.tar.zst
+```
+
+Its `/etc/zu/sources.toml` tries pacman, then paru, then yay, then flatpak (snap/nix/brew
+disabled, as above). It's listed in `backup`, so pacman keeps your edits (new versions arrive as
+`.pacnew`). `scripts/build-arch.sh` builds it on any Linux box, no makepkg needed.
+
 Otherwise, `cargo install --path .` from a clone, or build manually (see `scripts/build-deb.sh`
 for the exact cross-compilation steps for both architectures).
 
