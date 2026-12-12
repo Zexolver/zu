@@ -44,7 +44,7 @@ Pre-built `.deb` packages (amd64, arm64) are attached to each
 they have no runtime library dependencies and work on any Debian/Ubuntu-family release:
 
 ```
-sudo apt install ./zu_0.1.0_amd64.deb   # or arm64
+sudo apt install ./zu_0.1.1_amd64.deb   # or arm64
 ```
 
 The package also drops a system-wide default at `/etc/zu/sources.toml`: try apt, then pacstall,
